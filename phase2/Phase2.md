@@ -8,7 +8,7 @@ process, but the initial hand-off is sufficient here.
 
 "Handling" is an intentionally trivial/tinker task here - it will output a description/report line based on the handler
 type to an output stream (console in the demo) that shows it was handed off correctly, and the string_view lifetime was
-managed correctly up the that point as the output data will be correct.
+managed correctly up to that point as the output data will be correct.
 
 ## Goals
 
@@ -27,7 +27,7 @@ managed correctly up the that point as the output data will be correct.
 
 ## What's Out of Scope
 
-- `shared_ptr` to simplify the understanding of object lifetime, and each object only has one owner here.
+- `shared_ptr` to simplify the understanding of object lifetime - each object only has one owner here.
 - RTTI and `dynamic_cast` - the objects do type-specific work via virtual call vs the caller asking it what type it is.
 - Threading - not addressing race conditions in this project.
 - `std::variant`/`visit` - the exercise focuses on virtual dispatching and `unique_ptr`.
@@ -62,12 +62,33 @@ managed correctly up the that point as the output data will be correct.
 
 ## Tests
 
-Banana
+Inspect `phase2/tests/tests_handlers.cpp` for specifics - this document will only outline the general shape of the tests and 
+what they covered rather than inputs and outputs.
 
-### Inputs
+Types of tests covered:
+- Compile-time properties of types match the expected values 
+- `PacketHandler`
+  - Proper handler matching - matches only what it should + the fallback
+  - Proper handling of various cases by comparing output vs expected output
+- `PacketRouter`
+  - Uses spies to track what methods it called to ensure proper ordering, count, etc.
+    - Spies are a test-double stand-in for a real object that tracks method calls and fakes behavior with canned answers.
+  - Tests the ownership and lifetime of the internal `PacketHandler`s it manages
+  - End-to-end tests - from raw string to properly handled output report
+    - Example 1:
+      - `in: test1|a-f-G-U-C|1|2|3|4`
+      - `out: FRIENDLY -> UID: test1, Type: a-f-G-U-C, Pos: (1, 2, 3m), Stale: 4s`
+    - Example 2:
+      - `in: test2|b-f-G-U-C|1|2|3|4`
+      - `out: UNKNOWN -> UID: test2, Type: b-f-G-U-C, Pos: (1, 2, 3m), Stale: 4s`
 
-Banana
-
-### Outputs
-
-Banana
+Things I didn't test:
+- Router with a `null` fallback
+  - Testing a null-fallback-constructed router required a lot of wiring to test, including a separate process to catch the `abort()`.
+  - Moving from a router (`std::move()`) leaves a null fallback, and using the router after the move results in 
+  undefined behavior (dereferencing a null). This can't be meaningfully tested, so the UB has been documented: 
+  a moved-from router may only be destroyed or assigned to.
+- Invalid input reaching the router
+  - By design, invalid objects shouldn't reach the router. Any test that proves that would just be testing itself.
+  - A failed packet parse returns an error `Result`, and dereferencing that result (`*result`) aborts and complains 
+  very loudly about misuse.

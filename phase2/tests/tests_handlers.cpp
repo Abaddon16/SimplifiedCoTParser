@@ -13,6 +13,7 @@
 
 #include "core/GeoPoint.h"
 #include "core/TelemetryPacket.h"
+#include "core/TelemetryParser.h"
 #include "phase2/handlers/FriendlyHandler.h"
 #include "phase2/handlers/HostileHandler.h"
 #include "phase2/handlers/PacketHandler.h"
@@ -155,6 +156,10 @@ namespace {
 
         void handle(const TelemetryPacket&, std::ostream&) const override { counter_.handle_calls++; }
 
+        /**
+         * @param counter A container to hold this spy's method call counts - absolutely must outlive this spy as the destructor writes to it
+         * @param accept_answer The canned answer this returns from `accepts(...)`
+         */
         SpyHandler(Counter& counter, const bool accept_answer) : counter_{counter}, accept_answer_{accept_answer} {}
 
         ~SpyHandler() override { counter_.destroyed_calls++; }
@@ -173,6 +178,13 @@ namespace {
         std::vector<std::unique_ptr<PacketHandler>> handlers;
         for (const auto& [counter, answer] : spy_defs) handlers.push_back(std::make_unique<SpyHandler>(counter, answer));
         return PacketRouter{std::move(handlers), std::make_unique<SpyHandler>(fallback, true)};
+    }
+
+    PacketRouter make_default_router() {
+        std::vector<std::unique_ptr<PacketHandler>> handlers{};
+        handlers.push_back(std::make_unique<FriendlyHandler>());
+        handlers.push_back(std::make_unique<HostileHandler>());
+        return PacketRouter{std::move(handlers), std::make_unique<UnknownHandler>()};
     }
 
     void run_router(const PacketRouter& router) {
@@ -255,14 +267,95 @@ namespace {
         return fails == 0 ? 0 : 1;
     }
 
+    int ownership_test_1() {
+        int fails = 0;
+        Counter a, b, fallback;
+        {
+            const PacketRouter router = make_router({{a, true}, {b, true}}, fallback);
+            // nothing has been called, nothing has been destroyed yet - if it has, it's broken
+            fails += compare("scope exit 1 (inner)", "a", a, {0, 0, 0}) +
+                     compare("scope exit 1 (inner)", "b", b, {0, 0, 0}) +
+                     compare("scope exit 1 (inner)", "fallback", fallback, {0, 0, 0});
+        }
+        // outside the scope, the destructors are called - each should have been destroyed exactly once
+        fails += compare("scope exit 1 (outer)", "a", a, {0, 0, 1}) +
+                 compare("scope exit 1 (outer)", "b", b, {0, 0, 1}) +
+                 compare("scope exit 1 (outer)", "fallback", fallback, {0, 0, 1});
+
+        return fails == 0 ? 0 : 1;
+    }
+
+    int ownership_test_2() {
+        int fails = 0;
+        Counter a, fallback;
+        {
+            PacketRouter outer = make_router({{a, true}}, fallback);
+            {
+                PacketRouter inner = std::move(outer);
+                // the move didn't destroy anything, just moved
+                fails += compare("scope exit 2 (innermost)", "a", a, {0, 0, 0}) +
+                         compare("scope exit 2 (innermost)", "fallback", fallback, {0, 0, 0});
+            }
+            // outside the inner scope, the destructors are called because inner reached the end of its life - each should have been destroyed exactly once
+            fails += compare("scope exit 2 (inner)", "a", a, {0, 0, 1}) +
+                     compare("scope exit 2 (inner)", "fallback", fallback, {0, 0, 1});
+        }
+        // outside the outer scope, nothing should happen because inner already destroyed them - the "handlers" should not be destroyed more than once
+        fails += compare("scope exit 2 (outer)", "a", a, {0, 0, 1}) +
+                 compare("scope exit 2 (outer)", "fallback", fallback, {0, 0, 1});
+
+        return fails == 0 ? 0 : 1;
+    }
+
+    int virtual_destructor_test() {
+        Counter c;
+        std::unique_ptr<PacketHandler> p = std::make_unique<SpyHandler>(c, true);
+        p.reset();
+        const auto fails = compare("virtual base class destructor", "c", c, {0, 0, 1});
+        return fails == 0 ? 0 : 1;
+    }
+
+    struct E2EValidTest {
+        const std::string_view input;
+        const std::string_view output;
+    };
+    constexpr std::array e2e_valid_cases{
+        E2EValidTest{"test1|a-f-G-U-C|1|2|3|4", "FRIENDLY -> UID: test1, Type: a-f-G-U-C, Pos: (1, 2, 3m), Stale: 4s\n"},
+        E2EValidTest{"test2|a-h-A-M-S|5|6|7|8", "HOSTILE -> UID: test2, Type: a-h-A-M-S, Pos: (5, 6, 7m), Stale: 8s\n"},
+        E2EValidTest{"test3|a-n-A-B-C|9|10|11|12", "UNKNOWN -> UID: test3, Type: a-n-A-B-C, Pos: (9, 10, 11m), Stale: 12s\n"},
+        E2EValidTest{"test4|b-f-D-E-F|13|14|15|16", "UNKNOWN -> UID: test4, Type: b-f-D-E-F, Pos: (13, 14, 15m), Stale: 16s\n"}};
+
+    int e2e_test_1() {
+        int fails = 0;
+        const PacketRouter router = make_default_router();
+        for (const auto& [input, output] : e2e_valid_cases) {
+            std::ostringstream stream;
+            const auto packet = parse_packet(input);
+            if (!packet.has_value()) {
+                ++fails;
+                std::cout << std::format("FAIL (e2e-valid): {}\n\tExpected a packet, got {}\n", input, to_string(packet.error()));
+                continue;
+            }
+            router.handle_packet(*packet, stream);
+            if (const auto result = stream.str(); result != output) {
+                ++fails;
+                std::cout << std::format("FAIL (e2e-valid): {}\n\tExpected {}, got {}\n", input, output, result);
+            }
+        }
+        return fails;
+    }
+
     constexpr std::array spy_tests{spy_test_1, spy_test_2, spy_test_3, spy_test_4, spy_test_5};
+    constexpr std::array lifetime_tests{ownership_test_1, ownership_test_2, virtual_destructor_test};
+    constexpr std::array e2e_tests{e2e_test_1};
 } // namespace
 
 int main() {
     int failures = run_type_tests() + run_accepted_case_tests() + run_handler_tests();
     for (const auto& test : spy_tests) failures += test();
-    constexpr std::size_t tests_run = type_checks.size() + accepted_cases.size() + handler_cases.size() + spy_tests.size();
-    std::cout << std::format("[Handler Tests] ({}) Tests run: {}, Failures: {}\n", failures == 0 ? "PASSED" : "FAILED",
-                             tests_run, failures);
+    for (const auto& test : lifetime_tests) failures += test();
+    for (const auto& test : e2e_tests) failures += test();
+    constexpr std::size_t tests_run = type_checks.size() + accepted_cases.size() + handler_cases.size() + spy_tests.size() + lifetime_tests.size() + e2e_valid_cases.size();
+    std::cout << std::format("[Handler Tests] ({}) Tests run: {}, Failures: {}\n", failures == 0 ? "PASSED" : "FAILED", tests_run, failures);
     return failures == 0 ? 0 : 1;
 }

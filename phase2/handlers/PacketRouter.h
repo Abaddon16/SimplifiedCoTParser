@@ -7,7 +7,9 @@
 
 #include "core/TelemetryPacket.h"
 #include "PacketHandler.h"
-
+/**
+ * A moved-from router may only be destroyed or assigned to - the fallback is null at that point.
+ */
 class PacketRouter {
   public:
     PacketRouter(std::vector<std::unique_ptr<PacketHandler>> handlers, std::unique_ptr<PacketHandler> fallback);
@@ -15,6 +17,7 @@ class PacketRouter {
     /**
      * Get a reference to the matching PacketHandler if one exists, or the fallback if one doesn't.
      * The reference is only valid so long as the router is still "alive".
+     *
      * @param cot_type the cot type to match on
      * @return a reference to the first PacketHandler that accepts the given cot_type or the fallback
      */

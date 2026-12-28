@@ -14,40 +14,39 @@ namespace {
     struct Case {
         const std::string_view input;
     };
+    constexpr std::array inputs{
+        Case{"ALPHA-1|a-f-G-U-C|33.5427|-112.3578|341.5|300"},
+        Case{"BRAVO-2|a-h-A-M-F|95.0000|-112.0000|1200.0|60"},
+        Case{"CHARLIE-3|a-n-S-X|33.50|-112.30abc|10.0|120"},
+        Case{"DELTA-4|a-f-G|33.50|-112.30|10.0"},
+        Case{"ECHO-5|a-f-G|33.50|-112.30|10.0|120|EXTRA"},
+        Case{"|a-f-G|33.50|-112.30|10.0|120"},
+        Case{"A|B|1|2|3|0"}};
 
-    bool run_alloc_tests() {
-        constexpr std::array inputs{
-            Case{"ALPHA-1|a-f-G-U-C|33.5427|-112.3578|341.5|300"},
-            Case{"BRAVO-2|a-h-A-M-F|95.0000|-112.0000|1200.0|60"},
-            Case{"CHARLIE-3|a-n-S-X|33.50|-112.30abc|10.0|120"},
-            Case{"DELTA-4|a-f-G|33.50|-112.30|10.0"},
-            Case{"ECHO-5|a-f-G|33.50|-112.30|10.0|120|EXTRA"},
-            Case{"|a-f-G|33.50|-112.30|10.0|120"},
-            Case{"A|B|1|2|3|0"}};
-
-        std::size_t before{};
+    int run_alloc_tests() {
+        std::size_t before_start{};
         std::size_t after{};
 
-        before = g_allocs;
+        before_start = g_allocs;
         const auto i = new int{1};
         const auto* a = new char[8];
-        after = g_allocs - before;
-        std::cout << std::format("Sanity Probe, allocations: {} == 2? {}\n", after, (after == 2));
+        after = g_allocs - before_start;
+        if (after != 2) std::cout << std::format("FAIL (Sanity Check): allocations: {} != 2, something broke.\n", after);
         delete i;
         delete[] a;
-        if (after != 2) return false;
+        if (after != 2) return 1;
 
-        std::size_t zero_allocation_parses = 0;
+        int non_zero_alloc_parses = 0;
         for (const auto& [input] : inputs) {
-            before = g_allocs;
-            static_cast<void>(parse_packet(input));
-            // dropping result on purpose, nature of this test is to solely test allocations, not the parsing.
-            const auto alloc_diff = g_allocs - before;
-            std::cout << std::format("\tAllocations in Parse_Packet: {}\n", alloc_diff);
-            zero_allocation_parses += (alloc_diff == 0) ? 1 : 0;
+            const auto before = g_allocs;
+            static_cast<void>(parse_packet(input)); // dropping result on purpose, nature of this test is to solely test allocations, not the parsing.
+            if (const auto alloc_diff = g_allocs - before; alloc_diff != 0) {
+                ++non_zero_alloc_parses;
+                std::cout << std::format("FAIL (allocCase): {}\n\tExpected 0 allocs, got {}\n", input, alloc_diff);
+            }
         }
-        std::cout << std::format("Correct Allocation Count {}/{}\n\n", zero_allocation_parses, inputs.size());
-        return zero_allocation_parses == inputs.size();
+        if (non_zero_alloc_parses != 0) std::cout << std::format("Failed Allocation Count {}/{}\n\n", non_zero_alloc_parses, inputs.size());
+        return non_zero_alloc_parses;
     }
 } // namespace
 
@@ -73,4 +72,9 @@ void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete[](void* p, const std::size_t) noexcept { std::free(p); }
 #pragma GCC diagnostic pop
 
-int main() { return run_alloc_tests() ? 0 : 1; }
+int main() {
+    const int failures = run_alloc_tests();
+    constexpr std::size_t tests_run = inputs.size();
+    std::cout << std::format("[Alloc Tests] ({}) Tests run: {}, Failures: {}\n", failures == 0 ? "PASSED" : "FAILED", tests_run, failures);
+    return failures == 0 ? 0 : 1;
+}
